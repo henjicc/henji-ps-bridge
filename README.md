@@ -6,7 +6,7 @@ It exposes a local Unix domain socket that lets an external desktop companion ev
 
 > **License boundary**: This repository is standalone MPL-2.0 and contains zero GPL/LGPL code and zero Adobe Photoshop SDK files. Adobe Photoshop SDK headers and tools must be supplied locally via `PS_SDK_DIR`.
 
-## Protocol (v1, Bridge v0.3.0)
+## Protocol (v1, Bridge v0.4.0)
 
 - **Socket path**:
   - Windows: `%LOCALAPPDATA%\HenjiAI\ps-bridge\<pid>.sock`
@@ -18,8 +18,10 @@ It exposes a local Unix domain socket that lets an external desktop companion ev
   - `3` (`Error`): bridge -> client UTF-8 error message
   - `4` (`Busy`): bridge -> client Photoshop modal/script busy (caller retries)
   - `5` (`Event`): bridge -> client Photoshop event name or JSON envelope (`{"event":"crop","descriptor":{...}}`), plus `henjiOpen` (menu click) and `henjiReplaced` (displaced by another client)
-  - `6` (`Hello`): bridge -> client JSON `{"protocol":1,"version":"0.3.0","pid":<pid>}`
-  - `7` (`Pixels`): bridge -> client raw memory capture binary payload (precedes `Result`)
+  - `6` (`Hello`): bridge -> client JSON `{"protocol":1,"version":"0.4.0","pid":<pid>}`
+  - `7` (`Pixels`): bridge -> client raw memory capture binary payload (precedes `Result`):
+    - **Mode `0` (default merged capture)**: 24-byte header (`int32[4] bounds`, `uint16 depth`, `uint8 planes`, `uint8 hasMask`, `uint32 iccSize`) + planar channels + optional 8-bit selection mask + ICC profile.
+    - **Mode `1` (`hjMd=1`, batch layer thumbnails) / Mode `2` (`hjMd=2`, single layer capture)**: `'HJLT'` layer pack — 24-byte header (`char[4] "HJLT"`, `uint16 version=1`, `uint16 flags`, `uint32 docWidth`, `uint32 docHeight`, `uint32 iccSize`, `uint32 count`) + document ICC + `count` entries (`uint32 sheetID` where `0xFFFFFFFF` = scaled merged composite and `0..N-1` = 0-based `ReadLayerDesc::sheetID` stack index, `int32[4] bounds`, `uint16 width`, `uint16 height`, `uint8 planes` 3/4, `uint8 flags`, `uint16 reserved` + 8-bit chunky RGB/RGBA pixels). Reads `ReadLayerDesc` directly from Photoshop memory via `ChannelPortProcs` with native `PSScaling` (includes background/bottom layers, hidden layers, Smart Objects, text, and multi-artboard layers with zero `doc.duplicate()`).
 
 ## Build Instructions
 

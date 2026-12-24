@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(HenjiPsBridge VERSION 0.3.0 LANGUAGES CXX)
+project(HenjiPsBridge VERSION 0.4.0 LANGUAGES CXX)
 
 set(PS_SDK_DIR "$ENV{PS_SDK_DIR}" CACHE PATH "Photoshop SDK pluginsdk directory")
 if(NOT EXISTS "${PS_SDK_DIR}/photoshopapi/photoshop/PIActions.h")
