@@ -1,7 +1,12 @@
 // 导出模块：直接从 Photoshop 内存读合并图像和选区，避免复制文档和临时文件。只由脚本调用。
 #include "pixels.h"
 
+#ifdef _WIN32
 #include <windows.h>
+#define HENJI_EXPORT __declspec(dllexport)
+#else
+#define HENJI_EXPORT __attribute__((visibility("default")))
+#endif
 
 #include <algorithm>
 #include <cstdint>
@@ -117,7 +122,7 @@ std::string TakeCapture() {
 
 }  // namespace henji
 
-extern "C" __declspec(dllexport) void ExportMain(const int16 selector, ExportRecord* record, intptr_t*, int16* result) {
+extern "C" HENJI_EXPORT void ExportMain(const int16 selector, ExportRecord* record, intptr_t*, int16* result) {
   // Photoshop 每进出一次插件阶段都要禁用、启用全部面板，约 0.15 秒。
   // 所以在准备阶段就读完，再以“用户取消”结束，跳过其余阶段；脚本以是否收到像素判断成败。
   if (selector != exportSelectorPrepare && selector != exportSelectorStart) return;
@@ -129,4 +134,3 @@ extern "C" __declspec(dllexport) void ExportMain(const int16 selector, ExportRec
     *result = memFullErr;  // 只可能是内存不足
   }
 }
-

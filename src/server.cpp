@@ -1,10 +1,23 @@
 #include "server.h"
 
+#ifdef _WIN32
 #include <winsock2.h>
 #include <afunix.h>
 #include <windows.h>
+using NativeSocket = SOCKET;
+constexpr NativeSocket kInvalidSocket = INVALID_SOCKET;
+#else
+#include <cerrno>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
+#include <unistd.h>
+using NativeSocket = int;
+constexpr NativeSocket kInvalidSocket = -1;
+#endif
 
 #include <atomic>
+#include <chrono>
 #include <condition_variable>
 #include <cstring>
 #include <deque>
@@ -18,11 +31,29 @@ constexpr uint32_t kMaxFrame = 64u * 1024 * 1024;
 constexpr size_t kMaxQueuedEvents = 256;
 constexpr uint32_t kHeader = 5;
 
+#ifdef _WIN32
 std::wstring Widen(const std::string& s) {
   int n = MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), nullptr, 0);
   std::wstring w(n, L'\0');
   MultiByteToWideChar(CP_UTF8, 0, s.data(), (int)s.size(), &w[0], n);
   return w;
+}
+#endif
+
+void CloseNativeSocket(NativeSocket s) {
+#ifdef _WIN32
+  closesocket(s);
+#else
+  close(s);
+#endif
+}
+
+void ShutdownNativeSocket(NativeSocket s) {
+#ifdef _WIN32
+  shutdown(s, SD_BOTH);
+#else
+  shutdown(s, SHUT_RDWR);
+#endif
 }
 
 std::string Encode(FrameType type, uint32_t id, const std::string& payload) {
@@ -36,23 +67,42 @@ std::string Encode(FrameType type, uint32_t id, const std::string& payload) {
   return out += payload;
 }
 
-bool RecvAll(SOCKET s, char* data, size_t size) {
+bool RecvAll(NativeSocket s, char* data, size_t size) {
   while (size > 0) {
-    int n = recv(s, data, (int)(size > 1 << 20 ? 1 << 20 : size), 0);
+    size_t chunk = size > (1u << 20) ? (1u << 20) : size;
+#ifdef _WIN32
+    int n = recv(s, data, (int)chunk, 0);
     if (n <= 0) return false;
+#else
+    ssize_t n = recv(s, data, chunk, 0);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return false;
+#endif
     data += n;
-    size -= n;
+    size -= (size_t)n;
   }
   return true;
 }
 
-bool SendAll(SOCKET s, const std::string& data) {
+bool SendAll(NativeSocket s, const std::string& data) {
   size_t off = 0;
   while (off < data.size()) {
     size_t left = data.size() - off;
-    int n = send(s, data.data() + off, (int)(left > 1 << 20 ? 1 << 20 : left), 0);
+    size_t chunk = left > (1u << 20) ? (1u << 20) : left;
+#ifdef _WIN32
+    int n = send(s, data.data() + off, (int)chunk, 0);
     if (n <= 0) return false;
-    off += n;
+#else
+#ifdef MSG_NOSIGNAL
+    int flags = MSG_NOSIGNAL;
+#else
+    int flags = 0;
+#endif
+    ssize_t n = send(s, data.data() + off, chunk, flags);
+    if (n < 0 && errno == EINTR) continue;
+    if (n <= 0) return false;
+#endif
+    off += (size_t)n;
   }
   return true;
 }
@@ -63,7 +113,7 @@ struct Connection {
     std::string data;
     bool event;
   };
-  SOCKET sock;
+  NativeSocket sock;
   uint64_t id;
   std::mutex mu;
   std::condition_variable cv;
@@ -90,7 +140,7 @@ struct Connection {
       if (closed) return;
       closed = true;
     }
-    shutdown(sock, SD_BOTH);
+    ShutdownNativeSocket(sock);
     cv.notify_all();
   }
 
@@ -112,20 +162,24 @@ struct Connection {
   void Join() {
     if (reader.joinable()) reader.join();
     if (writer.joinable()) writer.join();
-    closesocket(sock);
+    CloseNativeSocket(sock);
   }
 };
 
 }  // namespace
 
 struct Server::Impl {
-  SOCKET listener = INVALID_SOCKET;
+  NativeSocket listener = kInvalidSocket;
+#ifdef _WIN32
   std::wstring path;
+  bool wsa = false;
+#else
+  std::string path;
+#endif
   std::string hello;
   EvalHandler onEval;
   std::thread acceptor;
   std::atomic<bool> stopping{false};
-  bool wsa = false;
   mutable std::mutex mu;
   std::shared_ptr<Connection> current;
 
@@ -154,12 +208,16 @@ struct Server::Impl {
   void AcceptLoop() {
     uint64_t next = 1;
     while (!stopping) {
-      SOCKET s = accept(listener, nullptr, nullptr);
-      if (s == INVALID_SOCKET) {
+      NativeSocket s = accept(listener, nullptr, nullptr);
+      if (s == kInvalidSocket) {
         if (stopping) return;
-        Sleep(50);
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
         continue;
       }
+#ifdef SO_NOSIGPIPE
+      int one = 1;
+      setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
+#endif
       Replace(nullptr, true);
       auto c = std::make_shared<Connection>();
       c->sock = s;
@@ -198,22 +256,29 @@ bool Server::Start(const std::string& utf8Path, std::string hello, EvalHandler o
   if (utf8Path.size() >= sizeof(addr.sun_path)) return false;
   std::memcpy(addr.sun_path, utf8Path.c_str(), utf8Path.size() + 1);
 
+#ifdef _WIN32
   WSADATA data;
   if (WSAStartup(MAKEWORD(2, 2), &data) != 0) return false;
   impl_->wsa = true;
   impl_->path = Widen(utf8Path);
+  DeleteFileW(impl_->path.c_str());
+#else
+  impl_->path = utf8Path;
+  unlink(impl_->path.c_str());
+#endif
   impl_->hello = std::move(hello);
   impl_->onEval = std::move(onEval);
 
-  // 路径含本进程 pid，已存在的只可能是同 pid 旧进程的残留。
-  DeleteFileW(impl_->path.c_str());
   impl_->listener = socket(AF_UNIX, SOCK_STREAM, 0);
-  if (impl_->listener == INVALID_SOCKET ||
+  if (impl_->listener == kInvalidSocket ||
       bind(impl_->listener, (sockaddr*)&addr, sizeof(addr)) != 0 ||
       listen(impl_->listener, 4) != 0) {
     Stop();
     return false;
   }
+#ifndef _WIN32
+  chmod(impl_->path.c_str(), 0600);
+#endif
   Impl* impl = impl_.get();
   impl_->acceptor = std::thread([impl] { impl->AcceptLoop(); });
   return true;
@@ -221,17 +286,23 @@ bool Server::Start(const std::string& utf8Path, std::string hello, EvalHandler o
 
 void Server::Stop() {
   impl_->stopping = true;
-  if (impl_->listener != INVALID_SOCKET) {
-    closesocket(impl_->listener);
-    impl_->listener = INVALID_SOCKET;
+  if (impl_->listener != kInvalidSocket) {
+    CloseNativeSocket(impl_->listener);
+    impl_->listener = kInvalidSocket;
+#ifdef _WIN32
     DeleteFileW(impl_->path.c_str());
+#else
+    unlink(impl_->path.c_str());
+#endif
   }
   if (impl_->acceptor.joinable()) impl_->acceptor.join();
   impl_->Replace(nullptr);
+#ifdef _WIN32
   if (impl_->wsa) {
     WSACleanup();
     impl_->wsa = false;
   }
+#endif
 }
 
 bool Server::HasClient() const {

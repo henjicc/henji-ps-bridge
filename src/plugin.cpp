@@ -1,11 +1,26 @@
-// Photoshop 侧入口。SDK 接口只能在主线程调用，后台线程收到的脚本一律经隐藏窗口转回主线程。
+// Photoshop 侧入口。SDK 接口只能在主线程调用：
+// - Windows 经隐藏消息窗口投递回主线程；
+// - macOS 经系统主队列（dispatch_get_main_queue）投递回主线程。
 #include "bridge_version.h"
 #include "pixels.h"
 #include "server.h"
 
+#ifdef _WIN32
 #include <windows.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#define HENJI_EXPORT __declspec(dllexport)
+#else
+#include <dispatch/dispatch.h>
+#include <spawn.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <cstdlib>
+#include <fstream>
+#include <vector>
+extern char** environ;
+#define HENJI_EXPORT __attribute__((visibility("default")))
+#endif
 
 #include <cmath>
 #include <cstdio>
@@ -26,9 +41,6 @@ namespace {
 
 using henji::FrameType;
 
-constexpr UINT kRunJobs = WM_APP + 1;
-const wchar_t kWindowClass[] = L"HenjiPsBridge";
-
 struct Job {
   uint64_t client;
   uint32_t id;
@@ -42,11 +54,15 @@ PSActionDescriptorProcs* gDesc = nullptr;
 JSScriptingSuite1* gScripting = nullptr;  // 各版本开头的函数布局一致
 int32 gScriptingVersion = 0;
 JSEngineRef gEngine = nullptr;
-HWND gWindow = nullptr;
 henji::Server* gServer = nullptr;
 std::mutex gJobsMutex;
 std::deque<Job> gJobs;
 bool gRunning = false;
+
+#ifdef _WIN32
+constexpr UINT kRunJobs = WM_APP + 1;
+const wchar_t kWindowClass[] = L"HenjiPsBridge";
+HWND gWindow = nullptr;
 
 std::wstring ToWide(const std::string& s) {
   if (s.empty()) return {};
@@ -65,7 +81,7 @@ std::string ToUtf8(const wchar_t* w) {
   return s;
 }
 
-std::wstring DataDir() {
+std::wstring DataDirWin() {
   PWSTR base = nullptr;
   std::wstring dir;
   if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &base))) {
@@ -93,6 +109,89 @@ bool ReadyForScripts() {
   return search.ready;
 }
 
+HMODULE SelfModule() {
+  HMODULE module = nullptr;
+  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                     (LPCWSTR)&SelfModule, &module);
+  return module;
+}
+#else
+std::vector<ASUnicode> Utf8ToUtf16(const std::string& s) {
+  std::vector<ASUnicode> out;
+  out.reserve(s.size() + 1);
+  size_t i = 0;
+  while (i < s.size()) {
+    uint32_t cp = 0;
+    unsigned char ch = (unsigned char)s[i];
+    if (ch < 0x80) {
+      cp = ch;
+      i += 1;
+    } else if ((ch & 0xE0) == 0xC0 && i + 1 < s.size()) {
+      cp = ((ch & 0x1F) << 6) | ((unsigned char)s[i + 1] & 0x3F);
+      i += 2;
+    } else if ((ch & 0xF0) == 0xE0 && i + 2 < s.size()) {
+      cp = ((ch & 0x0F) << 12) | (((unsigned char)s[i + 1] & 0x3F) << 6) | ((unsigned char)s[i + 2] & 0x3F);
+      i += 3;
+    } else if ((ch & 0xF8) == 0xF0 && i + 3 < s.size()) {
+      cp = ((ch & 0x07) << 18) | (((unsigned char)s[i + 1] & 0x3F) << 12) | (((unsigned char)s[i + 2] & 0x3F) << 6) |
+           ((unsigned char)s[i + 3] & 0x3F);
+      i += 4;
+    } else {
+      cp = 0xFFFD;
+      i += 1;
+    }
+    if (cp <= 0xFFFF) {
+      out.push_back((ASUnicode)cp);
+    } else {
+      cp -= 0x10000;
+      out.push_back((ASUnicode)(0xD800 + (cp >> 10)));
+      out.push_back((ASUnicode)(0xDC00 + (cp & 0x3FF)));
+    }
+  }
+  out.push_back(0);
+  return out;
+}
+
+std::string Utf16ToUtf8(const ASUnicode* u) {
+  if (!u) return {};
+  std::string out;
+  for (size_t i = 0; u[i] != 0; ++i) {
+    uint32_t cp = u[i];
+    if (cp >= 0xD800 && cp <= 0xDBFF && u[i + 1] >= 0xDC00 && u[i + 1] <= 0xDFFF) {
+      cp = 0x10000 + (((cp - 0xD800) << 10) | (u[i + 1] - 0xDC00));
+      ++i;
+    }
+    if (cp < 0x80) {
+      out.push_back((char)cp);
+    } else if (cp < 0x800) {
+      out.push_back((char)(0xC0 | (cp >> 6)));
+      out.push_back((char)(0x80 | (cp & 0x3F)));
+    } else if (cp < 0x10000) {
+      out.push_back((char)(0xE0 | (cp >> 12)));
+      out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back((char)(0x80 | (cp & 0x3F)));
+    } else {
+      out.push_back((char)(0xF0 | (cp >> 18)));
+      out.push_back((char)(0x80 | ((cp >> 12) & 0x3F)));
+      out.push_back((char)(0x80 | ((cp >> 6) & 0x3F)));
+      out.push_back((char)(0x80 | (cp & 0x3F)));
+    }
+  }
+  return out;
+}
+
+std::string DataDirMac() {
+  const char* home = std::getenv("HOME");
+  if (!home || !*home) return {};
+  return std::string(home) + "/Library/Caches/HenjiAI";
+}
+
+bool ReadyForScripts() {
+  // macOS 主队列在主事件循环活跃时触发；执行中或嵌套模态由 ScriptIsRunning 拦截。
+  return true;
+}
+#endif
+
 bool AcquireScripting() {
   if (gScripting) return true;
   for (int32 v = kJSScriptingSuiteVersion4; v >= kJSScriptingSuiteVersion1; --v) {
@@ -118,11 +217,17 @@ void Run(const Job& job) {
       return gServer->Reply(job.client, FrameType::Error, job.id, "cannot create script engine: " + std::to_string(err));
     }
   }
-  const std::wstring script = ToWide(job.script);
   const ASUnicode* result = nullptr;
+#ifdef _WIN32
+  const std::wstring script = ToWide(job.script);
   const ASErr err = gScripting->ExecuteScript(gEngine, (const ASUnicode*)script.c_str(),
                                               kJSExecutionModeNoDebug, &result);
   std::string text = ToUtf8((const wchar_t*)result);
+#else
+  const std::vector<ASUnicode> script = Utf8ToUtf16(job.script);
+  const ASErr err = gScripting->ExecuteScript(gEngine, script.data(), kJSExecutionModeNoDebug, &result);
+  std::string text = Utf16ToUtf8(result);
+#endif
   if (err && text.empty()) text = "script error " + std::to_string(err);
   // 像素先于结果发出，客户端收到结果时就已齐全。
   const std::string pixels = henji::TakeCapture();
@@ -131,7 +236,7 @@ void Run(const Job& job) {
 }
 
 void RunJobs() {
-  // 脚本执行期间 Photoshop 可能继续派发窗口消息，不能重入；剩余任务由外层循环处理。
+  // 脚本执行期间 Photoshop 可能继续派发事件，不能重入；剩余任务由外层循环处理。
   if (gRunning || !gServer) return;
   gRunning = true;
   for (;;) {
@@ -151,6 +256,7 @@ void RunJobs() {
   gRunning = false;
 }
 
+#ifdef _WIN32
 LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   if (msg == kRunJobs) {
     RunJobs();
@@ -158,6 +264,7 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   }
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
+#endif
 
 const char* UnitIdToName(DescriptorUnitID unit) {
   switch (unit) {
@@ -259,13 +366,6 @@ SPAPI void OnEvent(DescriptorEventID event, PIActionDescriptor desc, PIDialogRec
   }
 }
 
-HMODULE SelfModule() {
-  HMODULE module = nullptr;
-  GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                     (LPCWSTR)&SelfModule, &module);
-  return module;
-}
-
 void Shutdown() {
   if (gControl) {
     gControl->RemoveNotify(gPlugin, eventAll);
@@ -281,11 +381,13 @@ void Shutdown() {
     delete gServer;
     gServer = nullptr;
   }
+#ifdef _WIN32
   if (gWindow) {
     DestroyWindow(gWindow);
     UnregisterClassW(kWindowClass, SelfModule());
     gWindow = nullptr;
   }
+#endif
   if (gScripting) {
     if (gEngine) gScripting->DeleteEngine(gEngine);
     gBasic->ReleaseSuite(kJSScriptingSuite, gScriptingVersion);
@@ -297,6 +399,7 @@ void Shutdown() {
 // 启动失败只会让外部程序连不上，绝不向 Photoshop 返回错误，以免弹窗打扰用户。
 void Startup() {
   if (gServer) return;
+#ifdef _WIN32
   WNDCLASSW wc{};
   wc.lpfnWndProc = WindowProc;
   wc.hInstance = SelfModule();
@@ -305,27 +408,41 @@ void Startup() {
   gWindow = CreateWindowExW(0, kWindowClass, L"", 0, 0, 0, 0, 0, HWND_MESSAGE, nullptr, wc.hInstance, nullptr);
   if (!gWindow) return;
 
-  const std::wstring root = DataDir();
+  const std::wstring root = DataDirWin();
   if (root.empty()) return;
   const std::wstring dir = root + L"\\ps-bridge";
   CreateDirectoryW(root.c_str(), nullptr);
   CreateDirectoryW(dir.c_str(), nullptr);
 
   const std::string pid = std::to_string(GetCurrentProcessId());
+  const std::string sockPath = ToUtf8((dir + L"\\").c_str()) + pid + ".sock";
+  const HWND window = gWindow;
+  auto scheduleMain = [window]() { PostMessageW(window, kRunJobs, 0, 0); };
+#else
+  const std::string root = DataDirMac();
+  if (root.empty()) return;
+  const std::string dir = root + "/ps-bridge";
+  mkdir(root.c_str(), 0700);
+  mkdir(dir.c_str(), 0700);
+
+  const std::string pid = std::to_string((long)getpid());
+  const std::string sockPath = dir + "/" + pid + ".sock";
+  auto scheduleMain = []() {
+    dispatch_async_f(dispatch_get_main_queue(), nullptr, [](void*) { RunJobs(); });
+  };
+#endif
+
   const std::string hello =
       "{\"protocol\":" + std::to_string(HENJI_BRIDGE_PROTOCOL) +
       ",\"version\":\"" HENJI_BRIDGE_VERSION "\",\"pid\":" + pid + "}";
   gServer = new henji::Server;
-  const HWND window = gWindow;
-  const bool ok = gServer->Start(
-      ToUtf8((dir + L"\\").c_str()) + pid + ".sock", hello,
-      [window](uint64_t client, uint32_t id, std::string script) {
-        {
-          std::lock_guard<std::mutex> lock(gJobsMutex);
-          gJobs.push_back({client, id, std::move(script)});
-        }
-        PostMessageW(window, kRunJobs, 0, 0);
-      });
+  const bool ok = gServer->Start(sockPath, hello, [scheduleMain](uint64_t client, uint32_t id, std::string script) {
+    {
+      std::lock_guard<std::mutex> lock(gJobsMutex);
+      gJobs.push_back({client, id, std::move(script)});
+    }
+    scheduleMain();
+  });
   if (!ok) return Shutdown();
 
   if (gBasic->AcquireSuite(kPSActionDescriptorSuite, kPSActionDescriptorSuiteVersion, (const void**)&gDesc) !=
@@ -341,7 +458,8 @@ void Startup() {
 // 菜单命令：外部程序在线就让它显示窗口，否则按它登记的位置启动。
 void Open() {
   if (gServer && gServer->HasClient()) return gServer->SendEvent("henjiOpen");
-  HANDLE f = CreateFileW((DataDir() + L"\\companion-path.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+#ifdef _WIN32
+  HANDLE f = CreateFileW((DataDirWin() + L"\\companion-path.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                          OPEN_EXISTING, 0, nullptr);
   if (f == INVALID_HANDLE_VALUE) return;
   char buf[4096];
@@ -352,11 +470,26 @@ void Open() {
   while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n')) raw.pop_back();
   const std::wstring exe = ToWide(raw);
   if (!exe.empty()) ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+#else
+  std::ifstream in(DataDirMac() + "/companion-path.txt");
+  std::string raw;
+  if (!std::getline(in, raw)) return;
+  while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n')) raw.pop_back();
+  if (raw.empty()) return;
+  pid_t child = 0;
+  if (raw.size() > 4 && raw.compare(raw.size() - 4, 4, ".app") == 0) {
+    char* argv[] = {(char*)"/usr/bin/open", (char*)raw.c_str(), nullptr};
+    posix_spawn(&child, "/usr/bin/open", nullptr, nullptr, argv, environ);
+  } else {
+    char* argv[] = {(char*)raw.c_str(), nullptr};
+    posix_spawn(&child, raw.c_str(), nullptr, nullptr, argv, environ);
+  }
+#endif
 }
 
 }  // namespace
 
-extern "C" __declspec(dllexport) SPErr AutoPluginMain(const char* caller, const char* selector, void* message) {
+extern "C" HENJI_EXPORT SPErr AutoPluginMain(const char* caller, const char* selector, void* message) {
   try {
     auto* data = (SPMessageData*)message;
     gBasic = data->basic;
