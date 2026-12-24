@@ -160,7 +160,7 @@ struct Server::Impl {
         Sleep(50);
         continue;
       }
-      Replace(nullptr);
+      Replace(nullptr, true);
       auto c = std::make_shared<Connection>();
       c->sock = s;
       c->id = next++;
@@ -172,7 +172,7 @@ struct Server::Impl {
     }
   }
 
-  void Replace(std::shared_ptr<Connection> c) {
+  void Replace(std::shared_ptr<Connection> c, bool notifyDisplaced = false) {
     std::shared_ptr<Connection> old;
     {
       std::lock_guard<std::mutex> lock(mu);
@@ -180,6 +180,9 @@ struct Server::Impl {
       current = std::move(c);
     }
     if (old) {
+      if (notifyDisplaced) {
+        SendAll(old->sock, Encode(FrameType::Event, 0, "henjiReplaced"));
+      }
       old->Close();
       old->Join();
     }

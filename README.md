@@ -47,8 +47,8 @@ cmake --build build --config Release
 | `2` result | 桥 → 客户端 | 脚本返回的字符串 |
 | `3` error | 桥 → 客户端 | 错误信息 |
 | `4` busy | 桥 → 客户端 | Photoshop 正在显示对话框或执行其他脚本，可稍后重试 |
-| `5` event | 桥 → 客户端 | 事件名；请求号为 `0` |
-| `6` hello | 桥 → 客户端 | `{"protocol":1,"version":"0.2.0","pid":N}`；请求号为 `0` |
+| `5` event | 桥 → 客户端 | 事件名（字符串），或带描述符的 JSON（如 `crop` 事件附带 `to`/`angle`/`delete`）；请求号为 `0` |
+| `6` hello | 桥 → 客户端 | `{"protocol":1,"version":"0.3.0","pid":N}`；请求号为 `0` |
 | `7` pixels | 桥 → 客户端 | 像素块，见下 |
 
 说明：
@@ -56,6 +56,7 @@ cmake --build build --config Release
 - 客户端连接后立即收到 `hello` 帧。`protocol` 为协议大版本，`version` 为桥自身的语义化版本；早期原型未带 `version` 字段，客户端遇到缺失或低于最低要求版本的桥应提示用户更新桥插件。
 - 执行脚本期间产生的 Photoshop 事件不转发，由客户端在脚本完成后自行刷新状态。
 - 在 Photoshop 菜单点击 `Henji AI...` 时：若已有客户端在线，桥发送 `henjiOpen` 事件；否则读取 `%LOCALAPPDATA%/HenjiAI/companion-path.txt` 启动外部程序。
+- 当新客户端接入替换旧连接时，旧连接断开前会收到 `henjiReplaced` 事件，便于客户端停止抢连。
 
 ## 像素块
 

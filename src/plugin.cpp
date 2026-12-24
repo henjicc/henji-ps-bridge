@@ -7,6 +7,9 @@
 #include <shellapi.h>
 #include <shlobj.h>
 
+#include <cmath>
+#include <cstdio>
+#include <cstring>
 #include <deque>
 #include <mutex>
 
@@ -35,6 +38,7 @@ struct Job {
 SPBasicSuite* gBasic = nullptr;
 SPPluginRef gPlugin = nullptr;
 PSActionControlProcs* gControl = nullptr;
+PSActionDescriptorProcs* gDesc = nullptr;
 JSScriptingSuite1* gScripting = nullptr;  // 各版本开头的函数布局一致
 int32 gScriptingVersion = 0;
 JSEngineRef gEngine = nullptr;
@@ -155,7 +159,85 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
-SPAPI void OnEvent(DescriptorEventID event, PIActionDescriptor, PIDialogRecordOptions, void*) {
+const char* UnitIdToName(DescriptorUnitID unit) {
+  switch (unit) {
+    case unitPixels:
+      return "pixelsUnit";
+    case unitDistance:
+      return "distanceUnit";
+    case unitPercent:
+      return "percentUnit";
+    case unitAngle:
+      return "angleUnit";
+    case unitDensity:
+      return "densityUnit";
+    default:
+      return "pixelsUnit";
+  }
+}
+
+std::string FormatFiniteDouble(double v) {
+  if (!std::isfinite(v)) return "0";
+  char buf[64];
+  std::snprintf(buf, sizeof(buf), "%.6g", v);
+  return std::string(buf);
+}
+
+std::string BuildCropEventJson(PIActionDescriptor desc) {
+  if (!desc || !gDesc) return {};
+  std::string fields;
+  auto appendField = [&](const std::string& kv) {
+    if (!fields.empty()) fields += ",";
+    fields += kv;
+  };
+
+  DescriptorClassID toType = 0;
+  PIActionDescriptor toDesc = nullptr;
+  if (gDesc->GetObject(desc, keyTo, &toType, &toDesc) == kSPNoError && toDesc) {
+    const struct {
+      const char* name;
+      DescriptorKeyID key;
+    } sides[4] = {
+        {"top", keyTop},
+        {"left", keyLeft},
+        {"bottom", keyBottom},
+        {"right", keyRight},
+    };
+    std::string rectFields;
+    int gotSides = 0;
+    for (const auto& side : sides) {
+      DescriptorUnitID unit = unitPixels;
+      double val = 0;
+      if (gDesc->GetUnitFloat(toDesc, side.key, &unit, &val) == kSPNoError && std::isfinite(val)) {
+        if (!rectFields.empty()) rectFields += ",";
+        rectFields += std::string("\"") + side.name + "\":{\"_unit\":\"" + UnitIdToName(unit) +
+                      "\",\"_value\":" + FormatFiniteDouble(val) + "}";
+        ++gotSides;
+      }
+    }
+    gDesc->Free(toDesc);
+    if (gotSides == 4) {
+      appendField("\"to\":{" + rectFields + "}");
+    }
+  }
+
+  DescriptorUnitID angleUnit = unitAngle;
+  double angleVal = 0;
+  if (gDesc->GetUnitFloat(desc, keyAngle, &angleUnit, &angleVal) == kSPNoError && std::isfinite(angleVal)) {
+    appendField("\"angle\":{\"_unit\":\"" + std::string(UnitIdToName(angleUnit)) +
+                "\",\"_value\":" + FormatFiniteDouble(angleVal) + "}");
+  }
+
+  Boolean delFlag = false;
+  if (gDesc->GetBoolean(desc, eventDelete, &delFlag) == kSPNoError) {
+    appendField(std::string("\"delete\":") + (delFlag ? "true" : "false"));
+  }
+
+  if (fields.empty()) return {};
+  return "{\"event\":\"crop\",\"descriptor\":{" + fields + "}}";
+}
+
+SPAPI void OnEvent(DescriptorEventID event, PIActionDescriptor desc, PIDialogRecordOptions, void*) {
   try {
     if (gRunning || !gServer || !gServer->HasClient()) return;
     char name[256] = {};
@@ -163,6 +245,13 @@ SPAPI void OnEvent(DescriptorEventID event, PIActionDescriptor, PIDialogRecordOp
       const uint32_t id = (uint32_t)event;
       for (int i = 0; i < 4; ++i) name[i] = (char)(id >> (24 - 8 * i));
       name[4] = 0;
+    }
+    if (std::strcmp(name, "crop") == 0 && desc && gDesc) {
+      std::string rich = BuildCropEventJson(desc);
+      if (!rich.empty()) {
+        gServer->SendEvent(rich);
+        return;
+      }
     }
     gServer->SendEvent(name);
   } catch (...) {
@@ -182,6 +271,10 @@ void Shutdown() {
     gControl->RemoveNotify(gPlugin, eventAll);
     gBasic->ReleaseSuite(kPSActionControlSuite, kPSActionControlSuiteVersion);
     gControl = nullptr;
+  }
+  if (gDesc) {
+    gBasic->ReleaseSuite(kPSActionDescriptorSuite, kPSActionDescriptorSuiteVersion);
+    gDesc = nullptr;
   }
   if (gServer) {
     gServer->Stop();
@@ -235,6 +328,10 @@ void Startup() {
       });
   if (!ok) return Shutdown();
 
+  if (gBasic->AcquireSuite(kPSActionDescriptorSuite, kPSActionDescriptorSuiteVersion, (const void**)&gDesc) !=
+      kSPNoError) {
+    gDesc = nullptr;
+  }
   if (gBasic->AcquireSuite(kPSActionControlSuite, kPSActionControlSuiteVersion, (const void**)&gControl) == kSPNoError &&
       gControl) {
     gControl->AddNotify(gPlugin, eventAll, OnEvent, nullptr);
