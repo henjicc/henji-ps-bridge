@@ -1,0 +1,15 @@
+build/
+build-*/
+.vs/
+out/
+*.user
+*.suo
+*.ncb
+*.opendb
+*.VC.db
+*.8li
+*.exe
+*.dll
+*.lib
+*.exp
+*.pdb
