@@ -13,7 +13,9 @@
 #if defined(__PIWin__)
     #define Rez
     #include "PIGeneral.h"
-    #include "PIUtilities.r"
+    #if !defined(HENJI_PIPL_ZH_CN)
+        #include "PIUtilities.r"
+    #endif
 #else
     #include "PIGeneral.r"
     #include "PIUtilities.r"
@@ -25,8 +27,13 @@ resource 'PiPL' (BridgeResourceID, plugInName " PiPL", purgeable)
 {
     {
     Kind { Actions },
-    Name { plugInName "..." },
-    ZStringName { "$$$/Henjicc/PSBridge/PluginName=痕迹 AI" },
+    #if defined(HENJI_PIPL_ZH_CN)
+        // Exact 7-byte placeholder patched after Cnvtpipl into GBK (CP936) bytes
+        // for Simplified Chinese menu display under LANG_CHINESE/SUBLANG_CHINESE_SIMPLIFIED.
+        Name { "XXXX AI" },
+    #else
+        Name { plugInName },
+    #endif
     Category { vendorName },
     Version { (latestActionsPlugInVersion << 16) | latestActionsPlugInSubVersion },
     Component { 1, "com.henjicc.ps-bridge" },
@@ -48,6 +55,7 @@ resource 'PiPL' (BridgeResourceID, plugInName " PiPL", purgeable)
     }
 };
 
+#if !defined(HENJI_PIPL_ZH_CN)
 resource 'aete' (BridgeResourceID, plugInName " dictionary", purgeable)
 {
     1, 0, english, roman,
@@ -64,7 +72,7 @@ resource 'aete' (BridgeResourceID, plugInName " dictionary", purgeable)
     }
 };
 
-// 只供脚本调用的导出模块。
+// Export module invoked only via scripting.
 
 resource 'PiPL' (BridgeResourceID + 1, "Henji AI Capture PiPL", purgeable)
 {
@@ -110,3 +118,4 @@ resource 'aete' (BridgeResourceID + 1, "Henji AI Capture dictionary", purgeable)
         {}
     }
 };
+#endif

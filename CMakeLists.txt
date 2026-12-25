@@ -27,13 +27,15 @@ if(WIN32)
 
   set(PIPL "${CMAKE_CURRENT_BINARY_DIR}/bridge.pipl")
   set(PIPL_RR "${CMAKE_CURRENT_BINARY_DIR}/bridge.rr")
+  set(PIPL_ZH "${CMAKE_CURRENT_BINARY_DIR}/bridge_zh_cn.pipl")
+  set(PIPL_ZH_RR "${CMAKE_CURRENT_BINARY_DIR}/bridge_zh_cn.rr")
 
   # Windows x64 与 ARM64 均通过 PIResourceDefines.h 自动展开 CodeEntryPointWin64：
   # - x64  (_M_AMD64) -> CodeWin64X86 ('8664')
   # - ARM64 (_M_ARM64) -> CodeWin64ARM ('wa64')
   add_custom_command(
     OUTPUT "${PIPL}"
-    COMMAND "${CMAKE_CXX_COMPILER}" /nologo /utf-8 /EP /DMSWindows=1
+    COMMAND "${CMAKE_CXX_COMPILER}" /nologo /EP /DMSWindows=1
       "/I${SDK_API}/pica_sp" "/I${SDK_API}/photoshop" "/I${SDK_API}/resources"
       "/I${SDK_COMMON}/resources" "/I${SDK_COMMON}/includes"
       "/Tc${CMAKE_CURRENT_SOURCE_DIR}/src/bridge.r" > "${PIPL_RR}"
@@ -41,10 +43,21 @@ if(WIN32)
     DEPENDS src/bridge.r
     VERBATIM)
 
+  add_custom_command(
+    OUTPUT "${PIPL_ZH}"
+    COMMAND "${CMAKE_CXX_COMPILER}" /nologo /EP /DMSWindows=1 /DHENJI_PIPL_ZH_CN=1
+      "/I${SDK_API}/pica_sp" "/I${SDK_API}/photoshop" "/I${SDK_API}/resources"
+      "/I${SDK_COMMON}/resources" "/I${SDK_COMMON}/includes"
+      "/Tc${CMAKE_CURRENT_SOURCE_DIR}/src/bridge.r" > "${PIPL_ZH_RR}"
+    COMMAND "${PS_SDK_DIR}/samplecode/resources/Cnvtpipl.exe" "${PIPL_ZH_RR}" "${PIPL_ZH}"
+    COMMAND "${CMAKE_COMMAND}" "-DFILE=${PIPL_ZH}" -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/patch_zh_pipl.cmake"
+    DEPENDS src/bridge.r cmake/patch_zh_pipl.cmake
+    VERBATIM)
+
   add_library(HenjiBridge MODULE
-    src/plugin.cpp src/pixels.cpp src/pixels.h src/server.cpp src/server.h src/bridge.rc "${PIPL}" "${BRIDGE_VERSION_H}")
-  set_source_files_properties(src/bridge.rc PROPERTIES OBJECT_DEPENDS "${PIPL};${BRIDGE_VERSION_H}")
-  set_source_files_properties(src/bridge.rc PROPERTIES COMPILE_FLAGS "/c 65001")
+    src/plugin.cpp src/pixels.cpp src/pixels.h src/server.cpp src/server.h src/bridge.rc "${PIPL}" "${PIPL_ZH}" "${BRIDGE_VERSION_H}")
+  set_source_files_properties(src/bridge.rc PROPERTIES OBJECT_DEPENDS "${PIPL};${PIPL_ZH};${BRIDGE_VERSION_H}")
+  set_source_files_properties(src/bridge.rc PROPERTIES COMPILE_FLAGS "/c 1252")
   target_include_directories(HenjiBridge PRIVATE
     "${SDK_API}/photoshop" "${SDK_API}/pica_sp" "${CMAKE_CURRENT_BINARY_DIR}")
   target_compile_definitions(HenjiBridge PRIVATE
