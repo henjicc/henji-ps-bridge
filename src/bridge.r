@@ -26,6 +26,7 @@ resource 'PiPL' (BridgeResourceID, plugInName " PiPL", purgeable)
     {
     Kind { Actions },
     Name { plugInName "..." },
+    ZStringName { "$$$/Henjicc/PSBridge/PluginName=痕迹 AI" },
     Category { vendorName },
     Version { (latestActionsPlugInVersion << 16) | latestActionsPlugInSubVersion },
     Component { 1, "com.henjicc.ps-bridge" },

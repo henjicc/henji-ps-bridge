@@ -33,7 +33,7 @@ if(WIN32)
   # - ARM64 (_M_ARM64) -> CodeWin64ARM ('wa64')
   add_custom_command(
     OUTPUT "${PIPL}"
-    COMMAND "${CMAKE_CXX_COMPILER}" /nologo /EP /DMSWindows=1
+    COMMAND "${CMAKE_CXX_COMPILER}" /nologo /utf-8 /EP /DMSWindows=1
       "/I${SDK_API}/pica_sp" "/I${SDK_API}/photoshop" "/I${SDK_API}/resources"
       "/I${SDK_COMMON}/resources" "/I${SDK_COMMON}/includes"
       "/Tc${CMAKE_CURRENT_SOURCE_DIR}/src/bridge.r" > "${PIPL_RR}"
@@ -44,6 +44,7 @@ if(WIN32)
   add_library(HenjiBridge MODULE
     src/plugin.cpp src/pixels.cpp src/pixels.h src/server.cpp src/server.h src/bridge.rc "${PIPL}" "${BRIDGE_VERSION_H}")
   set_source_files_properties(src/bridge.rc PROPERTIES OBJECT_DEPENDS "${PIPL};${BRIDGE_VERSION_H}")
+  set_source_files_properties(src/bridge.rc PROPERTIES COMPILE_FLAGS "/c 65001")
   target_include_directories(HenjiBridge PRIVATE
     "${SDK_API}/photoshop" "${SDK_API}/pica_sp" "${CMAKE_CURRENT_BINARY_DIR}")
   target_compile_definitions(HenjiBridge PRIVATE
