@@ -7,6 +7,7 @@
 
 #ifdef _WIN32
 #include <windows.h>
+#include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
 #define HENJI_EXPORT __declspec(dllexport)
@@ -22,6 +23,7 @@ extern char** environ;
 #define HENJI_EXPORT __attribute__((visibility("default")))
 #endif
 
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
@@ -61,8 +63,28 @@ bool gRunning = false;
 
 #ifdef _WIN32
 constexpr UINT kRunJobs = WM_APP + 1;
+constexpr UINT kRunControls = WM_APP + 2;
+constexpr UINT_PTR kPsShieldSubclassId = 0x48454E4Au;
 const wchar_t kWindowClass[] = L"HenjiPsBridge";
 HWND gWindow = nullptr;
+
+struct ControlMsg {
+  uint64_t client = 0;
+  std::string payload;  // empty => disconnect cleanup
+};
+
+std::mutex gControlsMutex;
+std::deque<ControlMsg> gControls;
+std::atomic<uint64_t> gArmShieldUntilMs{0};
+
+// Main-thread-only state for the targeted Photoshop deactivation shield.
+uint64_t gCompanionClient = 0;
+DWORD gCompanionPid = 0;
+DWORD gCompanionTid = 0;
+HWND gCompanionHwnd = nullptr;
+HWND gSubclassedPsHwnd = nullptr;
+bool gShieldActive = false;
+bool gReplayingDeactivate = false;
 
 std::wstring ToWide(const std::string& s) {
   if (s.empty()) return {};
@@ -91,22 +113,228 @@ std::wstring DataDirWin() {
   return dir;
 }
 
-// 主窗口可用才执行脚本：启动途中它还没显示，弹出模态对话框时会被禁用。
-bool ReadyForScripts() {
-  struct Search {
-    bool ready = false;
-  } search;
+HWND FindPhotoshopMainWindow() {
+  HWND found = nullptr;
   EnumThreadWindows(
       GetCurrentThreadId(),
       [](HWND hwnd, LPARAM param) -> BOOL {
         wchar_t name[32] = {};
         GetClassNameW(hwnd, name, 32);
         if (wcscmp(name, L"Photoshop") != 0) return TRUE;
-        ((Search*)param)->ready = IsWindowVisible(hwnd) && IsWindowEnabled(hwnd);
+        *(HWND*)param = hwnd;
         return FALSE;
       },
-      (LPARAM)&search);
-  return search.ready;
+      (LPARAM)&found);
+  return found;
+}
+
+// 主窗口可用才执行脚本：启动途中它还没显示，弹出模态对话框时会被禁用。
+bool ReadyForScripts() {
+  HWND hwnd = FindPhotoshopMainWindow();
+  return hwnd && IsWindowVisible(hwnd) && IsWindowEnabled(hwnd);
+}
+
+bool ParseJsonUint64(const std::string& json, const char* key, uint64_t& out) {
+  const std::string needle = std::string("\"") + key + "\"";
+  size_t pos = json.find(needle);
+  if (pos == std::string::npos) return false;
+  pos = json.find(':', pos + needle.size());
+  if (pos == std::string::npos) return false;
+  ++pos;
+  while (pos < json.size() && (json[pos] == ' ' || json[pos] == '\t')) ++pos;
+  if (pos >= json.size() || json[pos] < '0' || json[pos] > '9') return false;
+  uint64_t val = 0;
+  while (pos < json.size() && json[pos] >= '0' && json[pos] <= '9') {
+    val = val * 10 + (uint64_t)(json[pos] - '0');
+    ++pos;
+  }
+  out = val;
+  return true;
+}
+
+bool HasJsonCmd(const std::string& json, const char* cmd) {
+  const std::string pat1 = std::string("\"cmd\":\"") + cmd + "\"";
+  const std::string pat2 = std::string("\"cmd\": \"") + cmd + "\"";
+  return json.find(pat1) != std::string::npos || json.find(pat2) != std::string::npos;
+}
+
+bool IsWindowOfCompanion(HWND h) {
+  if (!h || gCompanionPid == 0) return false;
+  DWORD pid = 0;
+  GetWindowThreadProcessId(h, &pid);
+  return pid == gCompanionPid;
+}
+
+bool IsCompanionBecomingActive(DWORD tidHint) {
+  if (gCompanionPid == 0) return false;
+  // When tidHint is provided (WM_ACTIVATEAPP), match strictly against the companion's
+  // thread/process so switching to a third-party app is never mistakenly shielded.
+  if (tidHint != 0) {
+    if (tidHint == gCompanionTid) return true;
+    HWND fg = GetForegroundWindow();
+    DWORD fgPid = 0;
+    if (fg && GetWindowThreadProcessId(fg, &fgPid) == tidHint && fgPid == gCompanionPid) return true;
+    if (gCompanionHwnd && IsWindow(gCompanionHwnd)) {
+      DWORD compPid = 0;
+      if (GetWindowThreadProcessId(gCompanionHwnd, &compPid) == tidHint && compPid == gCompanionPid) return true;
+    }
+    return false;
+  }
+  // For WM_NCACTIVATE / WM_ACTIVATE(WA_INACTIVE, lParam==0), foreground may either already
+  // point to the companion or still be transitioning right after armShield.
+  if (IsWindowOfCompanion(GetForegroundWindow())) return true;
+  if (GetTickCount64() <= gArmShieldUntilMs.load(std::memory_order_acquire)) return true;
+  if ((GetKeyState(VK_LBUTTON) & 0x8000) != 0) {
+    POINT pt{};
+    if (GetCursorPos(&pt)) {
+      HWND under = WindowFromPoint(pt);
+      if (under && IsWindowOfCompanion(GetAncestor(under, GA_ROOT))) return true;
+    }
+  }
+  return false;
+}
+
+LRESULT CALLBACK PhotoshopSubclassProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, UINT_PTR, DWORD_PTR) {
+  if (msg == WM_NCDESTROY) {
+    RemoveWindowSubclass(hwnd, PhotoshopSubclassProc, kPsShieldSubclassId);
+    if (gSubclassedPsHwnd == hwnd) gSubclassedPsHwnd = nullptr;
+    gShieldActive = false;
+    return DefSubclassProc(hwnd, msg, wp, lp);
+  }
+  if (!gReplayingDeactivate && gCompanionPid != 0) {
+    switch (msg) {
+      case WM_NCACTIVATE:
+        if (wp == FALSE && IsCompanionBecomingActive(0)) {
+          gShieldActive = true;
+          return DefSubclassProc(hwnd, msg, TRUE, lp);
+        }
+        break;
+      case WM_ACTIVATE:
+        if (LOWORD(wp) == WA_INACTIVE) {
+          // Only shield cross-process deactivation (lp == 0); never touch Photoshop's own dialogs.
+          if (lp == 0 && IsCompanionBecomingActive(0)) {
+            gShieldActive = true;
+            return 0;
+          }
+        } else {
+          gShieldActive = false;
+          gArmShieldUntilMs.store(0, std::memory_order_release);
+        }
+        break;
+      case WM_ACTIVATEAPP:
+        if (wp == FALSE) {
+          if (IsCompanionBecomingActive((DWORD)lp)) {
+            gShieldActive = true;
+            return 0;
+          }
+          gShieldActive = false;
+          gArmShieldUntilMs.store(0, std::memory_order_release);
+        } else {
+          gShieldActive = false;
+          gArmShieldUntilMs.store(0, std::memory_order_release);
+        }
+        break;
+      default:
+        break;
+    }
+  }
+  return DefSubclassProc(hwnd, msg, wp, lp);
+}
+
+void EnsurePhotoshopSubclass() {
+  if (gSubclassedPsHwnd && IsWindow(gSubclassedPsHwnd)) return;
+  gSubclassedPsHwnd = nullptr;
+  HWND ps = FindPhotoshopMainWindow();
+  if (!ps) return;
+  if (SetWindowSubclass(ps, PhotoshopSubclassProc, kPsShieldSubclassId, 0)) {
+    gSubclassedPsHwnd = ps;
+  }
+}
+
+void ReleasePhotoshopShield(DWORD fgTid) {
+  gArmShieldUntilMs.store(0, std::memory_order_release);
+  if (!gShieldActive || !gSubclassedPsHwnd || !IsWindow(gSubclassedPsHwnd)) {
+    gShieldActive = false;
+    return;
+  }
+  HWND fg = GetForegroundWindow();
+  DWORD fgPid = 0;
+  if (fg) GetWindowThreadProcessId(fg, &fgPid);
+  if (fgPid == GetCurrentProcessId()) {
+    gShieldActive = false;
+    return;
+  }
+  gShieldActive = false;
+  gReplayingDeactivate = true;
+  SendMessageW(gSubclassedPsHwnd, WM_NCACTIVATE, FALSE, 0);
+  SendMessageW(gSubclassedPsHwnd, WM_ACTIVATE, MAKEWPARAM(WA_INACTIVE, FALSE), 0);
+  SendMessageW(gSubclassedPsHwnd, WM_ACTIVATEAPP, FALSE, (LPARAM)fgTid);
+  gReplayingDeactivate = false;
+}
+
+void UninstallPhotoshopSubclass() {
+  gCompanionClient = 0;
+  gCompanionPid = 0;
+  gCompanionTid = 0;
+  gCompanionHwnd = nullptr;
+  gArmShieldUntilMs.store(0, std::memory_order_release);
+  if (gSubclassedPsHwnd && IsWindow(gSubclassedPsHwnd)) {
+    if (gShieldActive) {
+      DWORD fgTid = 0;
+      if (HWND fg = GetForegroundWindow()) fgTid = GetWindowThreadProcessId(fg, nullptr);
+      ReleasePhotoshopShield(fgTid);
+    }
+    RemoveWindowSubclass(gSubclassedPsHwnd, PhotoshopSubclassProc, kPsShieldSubclassId);
+  }
+  gSubclassedPsHwnd = nullptr;
+  gShieldActive = false;
+}
+
+void RunControls() {
+  for (;;) {
+    ControlMsg item;
+    {
+      std::lock_guard<std::mutex> lock(gControlsMutex);
+      if (gControls.empty()) break;
+      item = std::move(gControls.front());
+      gControls.pop_front();
+    }
+    if (item.payload.empty()) {
+      // Companion disconnected: clear registration and restore normal PS deactivation if needed.
+      if (item.client == gCompanionClient) {
+        gCompanionClient = 0;
+        gCompanionPid = 0;
+        gCompanionTid = 0;
+        gCompanionHwnd = nullptr;
+        DWORD fgTid = 0;
+        if (HWND fg = GetForegroundWindow()) fgTid = GetWindowThreadProcessId(fg, nullptr);
+        ReleasePhotoshopShield(fgTid);
+      }
+      continue;
+    }
+    if (HasJsonCmd(item.payload, "registerCompanion")) {
+      uint64_t pid = 0, tid = 0, hwndVal = 0;
+      if (ParseJsonUint64(item.payload, "pid", pid) && pid > 0) {
+        gCompanionClient = item.client;
+        gCompanionPid = (DWORD)pid;
+        ParseJsonUint64(item.payload, "tid", tid);
+        gCompanionTid = (DWORD)tid;
+        ParseJsonUint64(item.payload, "hwnd", hwndVal);
+        gCompanionHwnd = (HWND)(uintptr_t)hwndVal;
+        EnsurePhotoshopSubclass();
+      }
+    } else if (HasJsonCmd(item.payload, "releaseShield")) {
+      if (item.client == gCompanionClient) {
+        uint64_t fgTid = 0;
+        ParseJsonUint64(item.payload, "fgTid", fgTid);
+        ReleasePhotoshopShield((DWORD)fgTid);
+      }
+    } else if (HasJsonCmd(item.payload, "armShield")) {
+      if (item.client == gCompanionClient) {
+        EnsurePhotoshopSubclass();
+      }
+    }
+  }
 }
 
 HMODULE SelfModule() {
@@ -262,6 +490,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     RunJobs();
     return 0;
   }
+  if (msg == kRunControls) {
+    RunControls();
+    return 0;
+  }
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 #endif
@@ -382,6 +614,7 @@ void Shutdown() {
     gServer = nullptr;
   }
 #ifdef _WIN32
+  UninstallPhotoshopSubclass();
   if (gWindow) {
     DestroyWindow(gWindow);
     UnregisterClassW(kWindowClass, SelfModule());
@@ -436,13 +669,41 @@ void Startup() {
       "{\"protocol\":" + std::to_string(HENJI_BRIDGE_PROTOCOL) +
       ",\"version\":\"" HENJI_BRIDGE_VERSION "\",\"pid\":" + pid + "}";
   gServer = new henji::Server;
-  const bool ok = gServer->Start(sockPath, hello, [scheduleMain](uint64_t client, uint32_t id, std::string script) {
-    {
-      std::lock_guard<std::mutex> lock(gJobsMutex);
-      gJobs.push_back({client, id, std::move(script)});
+#ifdef _WIN32
+  auto onControl = [window](uint64_t client, std::string payload) {
+    if (HasJsonCmd(payload, "armShield")) {
+      gArmShieldUntilMs.store(GetTickCount64() + 500, std::memory_order_release);
+    } else if (HasJsonCmd(payload, "releaseShield")) {
+      gArmShieldUntilMs.store(0, std::memory_order_release);
     }
-    scheduleMain();
-  });
+    {
+      std::lock_guard<std::mutex> lock(gControlsMutex);
+      gControls.push_back({client, std::move(payload)});
+    }
+    PostMessageW(window, kRunControls, 0, 0);
+  };
+  auto onDisconnect = [window](uint64_t client) {
+    gArmShieldUntilMs.store(0, std::memory_order_release);
+    {
+      std::lock_guard<std::mutex> lock(gControlsMutex);
+      gControls.push_back({client, {}});
+    }
+    PostMessageW(window, kRunControls, 0, 0);
+  };
+#else
+  henji::Server::ControlHandler onControl = nullptr;
+  henji::Server::DisconnectHandler onDisconnect = nullptr;
+#endif
+  const bool ok = gServer->Start(
+      sockPath, hello,
+      [scheduleMain](uint64_t client, uint32_t id, std::string script) {
+        {
+          std::lock_guard<std::mutex> lock(gJobsMutex);
+          gJobs.push_back({client, id, std::move(script)});
+        }
+        scheduleMain();
+      },
+      std::move(onControl), std::move(onDisconnect));
   if (!ok) return Shutdown();
 
   if (gBasic->AcquireSuite(kPSActionDescriptorSuite, kPSActionDescriptorSuiteVersion, (const void**)&gDesc) !=

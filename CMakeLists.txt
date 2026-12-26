@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(HenjiPsBridge VERSION 0.4.0 LANGUAGES CXX)
+project(HenjiPsBridge VERSION 0.5.0 LANGUAGES CXX)
 
 set(PS_SDK_DIR "$ENV{PS_SDK_DIR}" CACHE PATH "Photoshop SDK pluginsdk directory")
 if(NOT EXISTS "${PS_SDK_DIR}/photoshopapi/photoshop/PIActions.h")
@@ -63,7 +63,7 @@ if(WIN32)
   target_compile_definitions(HenjiBridge PRIVATE
     WIN32=1 _WINDOWS NOMINMAX WIN32_LEAN_AND_MEAN UNICODE _UNICODE _CRT_SECURE_NO_WARNINGS)
   target_compile_options(HenjiBridge PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/utf-8 /W3 /EHsc>)
-  target_link_libraries(HenjiBridge PRIVATE ws2_32 shell32 ole32 user32)
+  target_link_libraries(HenjiBridge PRIVATE ws2_32 shell32 ole32 user32 comctl32)
   set_target_properties(HenjiBridge PROPERTIES SUFFIX ".8li" PREFIX "")
 
   # 替身宿主：不启动 Photoshop 也能验证加载、线程和协议。

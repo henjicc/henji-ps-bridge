@@ -178,6 +178,8 @@ struct Server::Impl {
 #endif
   std::string hello;
   EvalHandler onEval;
+  ControlHandler onControl;
+  DisconnectHandler onDisconnect;
   std::thread acceptor;
   std::atomic<bool> stopping{false};
   mutable std::mutex mu;
@@ -196,13 +198,19 @@ struct Server::Impl {
       if (!RecvAll(c->sock, &body[0], len)) break;
       uint32_t id;
       std::memcpy(&id, &body[1], 4);
-      if ((FrameType)body[0] != FrameType::Eval) {
+      const FrameType kind = (FrameType)body[0];
+      if (kind == FrameType::Control) {
+        if (onControl) onControl(c->id, body.substr(kHeader));
+        continue;
+      }
+      if (kind != FrameType::Eval) {
         c->Push(Encode(FrameType::Error, id, "unsupported frame type"), false);
         continue;
       }
       onEval(c->id, id, body.substr(kHeader));
     }
     c->Close();
+    if (onDisconnect) onDisconnect(c->id);
   }
 
   void AcceptLoop() {
@@ -250,7 +258,8 @@ struct Server::Impl {
 Server::Server() : impl_(new Impl) {}
 Server::~Server() { Stop(); }
 
-bool Server::Start(const std::string& utf8Path, std::string hello, EvalHandler onEval) {
+bool Server::Start(const std::string& utf8Path, std::string hello, EvalHandler onEval,
+                   ControlHandler onControl, DisconnectHandler onDisconnect) {
   sockaddr_un addr{};
   addr.sun_family = AF_UNIX;
   if (utf8Path.size() >= sizeof(addr.sun_path)) return false;
@@ -268,6 +277,8 @@ bool Server::Start(const std::string& utf8Path, std::string hello, EvalHandler o
 #endif
   impl_->hello = std::move(hello);
   impl_->onEval = std::move(onEval);
+  impl_->onControl = std::move(onControl);
+  impl_->onDisconnect = std::move(onDisconnect);
 
   impl_->listener = socket(AF_UNIX, SOCK_STREAM, 0);
   if (impl_->listener == kInvalidSocket ||
