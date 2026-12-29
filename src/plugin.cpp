@@ -4,6 +4,9 @@
 #include "bridge_version.h"
 #include "pixels.h"
 #include "server.h"
+#ifndef _WIN32
+#include "workspace_mac.h"
+#endif
 
 #ifdef _WIN32
 #include <windows.h>
@@ -691,7 +694,17 @@ void Startup() {
     PostMessageW(window, kRunControls, 0, 0);
   };
 #else
-  henji::Server::ControlHandler onControl = nullptr;
+  henji::Server::ControlHandler onControl = [](uint64_t, std::string payload) {
+    if (payload.find("\"queryWorkspace\"") == std::string::npos) return;
+    dispatch_async_f(dispatch_get_main_queue(), nullptr, [](void*) {
+      try {
+        if (!gServer || !gServer->HasClient()) return;
+        std::string ev = henji::QueryMacWorkspaceEventJson();
+        if (!ev.empty()) gServer->SendEvent(ev);
+      } catch (...) {
+      }
+    });
+  };
   henji::Server::DisconnectHandler onDisconnect = nullptr;
 #endif
   const bool ok = gServer->Start(

@@ -1,5 +1,8 @@
 cmake_minimum_required(VERSION 3.21)
 project(HenjiPsBridge VERSION 0.5.0 LANGUAGES CXX)
+if(APPLE)
+  enable_language(OBJCXX)
+endif()
 
 set(PS_SDK_DIR "$ENV{PS_SDK_DIR}" CACHE PATH "Photoshop SDK pluginsdk directory")
 if(NOT EXISTS "${PS_SDK_DIR}/photoshopapi/photoshop/PIActions.h")
@@ -129,12 +132,12 @@ elseif(APPLE)
     VERBATIM)
 
   add_library(HenjiBridge MODULE
-    src/plugin.cpp src/pixels.cpp src/pixels.h src/server.cpp src/server.h "${PIPL_RSRC}" "${PIPL_EN_RSRC}" "${BRIDGE_VERSION_H}")
+    src/plugin.cpp src/pixels.cpp src/pixels.h src/server.cpp src/server.h src/workspace_mac.mm src/workspace_mac.h "${PIPL_RSRC}" "${PIPL_EN_RSRC}" "${BRIDGE_VERSION_H}")
   target_include_directories(HenjiBridge PRIVATE
     "${SDK_API}/photoshop" "${SDK_API}/pica_sp" "${CMAKE_CURRENT_BINARY_DIR}")
   target_compile_definitions(HenjiBridge PRIVATE Macintosh=1 __PIMac__=1)
   target_compile_options(HenjiBridge PRIVATE -Wall -fvisibility=hidden)
-  target_link_libraries(HenjiBridge PRIVATE "-framework CoreFoundation" "-framework Foundation")
+  target_link_libraries(HenjiBridge PRIVATE "-framework CoreFoundation" "-framework Foundation" "-framework AppKit" "-framework CoreGraphics")
   set_target_properties(HenjiBridge PROPERTIES
     BUNDLE TRUE
     BUNDLE_EXTENSION "plugin"
