@@ -92,11 +92,26 @@ elseif(APPLE)
     set(REZ_TOOL xcrun Rez)
   endif()
 
+  set(MAC_SYSROOT "${CMAKE_OSX_SYSROOT}")
+  if(NOT MAC_SYSROOT)
+    execute_process(
+      COMMAND xcrun --show-sdk-path
+      OUTPUT_VARIABLE MAC_SYSROOT
+      OUTPUT_STRIP_TRAILING_WHITESPACE)
+  endif()
+
   add_custom_command(
     OUTPUT "${PIPL_RSRC}"
-    COMMAND ${REZ_TOOL} -useDF -d Macintosh=1 -d __arm64__=1 -d __x86_64__=1
+    COMMAND ${REZ_TOOL} -useDF -d Macintosh=1 -d MSWindows=0 -d __arm64__=1 -d __x86_64__=1
+      -isysroot "${MAC_SYSROOT}"
+      -F "${MAC_SYSROOT}/System/Library/Frameworks"
+      -F "${MAC_SYSROOT}/System/Library/Frameworks/Carbon.framework/Frameworks"
+      -F "${MAC_SYSROOT}/System/Library/Frameworks/CoreServices.framework/Frameworks"
+      -F "${MAC_SYSROOT}/System/Library/Frameworks/ApplicationServices.framework/Frameworks"
+      -i "${MAC_SYSROOT}/System/Library/Frameworks/Carbon.framework/Headers"
       -i "${SDK_API}/pica_sp" -i "${SDK_API}/photoshop" -i "${SDK_API}/resources"
       -i "${SDK_COMMON}/resources" -i "${SDK_COMMON}/includes"
+      "${SDK_COMMON}/includes/MachOMacrezXcode.h"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/bridge.r" -o "${PIPL_RSRC}"
     DEPENDS src/bridge.r
     VERBATIM)
@@ -112,6 +127,18 @@ elseif(APPLE)
     BUNDLE TRUE
     BUNDLE_EXTENSION "plugin"
     PREFIX ""
-    MACOSX_BUNDLE_INFO_PLIST "${MAC_INFO_PLIST}"
-    RESOURCE "${PIPL_RSRC}")
+    MACOSX_BUNDLE_INFO_PLIST "${MAC_INFO_PLIST}")
+
+  add_custom_command(TARGET HenjiBridge POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_BUNDLE_DIR:HenjiBridge>/Contents/Resources"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PIPL_RSRC}" "$<TARGET_BUNDLE_DIR:HenjiBridge>/Contents/Resources/HenjiBridge.rsrc"
+    COMMAND /bin/sh -c "printf '8LIZ8BIM' > \"$0/Contents/PkgInfo\"" "$<TARGET_BUNDLE_DIR:HenjiBridge>"
+    COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:HenjiBridge>"
+    COMMAND /usr/bin/codesign --verify --deep --strict "$<TARGET_BUNDLE_DIR:HenjiBridge>"
+    VERBATIM)
+
+  add_executable(fake_host test/fake_host.cpp)
+  target_include_directories(fake_host PRIVATE "${SDK_API}/photoshop" "${SDK_API}/pica_sp")
+  target_compile_definitions(fake_host PRIVATE Macintosh=1 __PIMac__=1)
+  target_link_libraries(fake_host PRIVATE "-framework CoreFoundation")
 endif()

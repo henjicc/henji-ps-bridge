@@ -33,6 +33,9 @@ resource 'PiPL' (BridgeResourceID, plugInName " PiPL", purgeable)
         Name { "XXXX AI" },
     #else
         Name { plugInName },
+        #if Macintosh
+            ZStringName { "$$$/HenjiAI/Menu/Name=\0xE7\0x97\0x95\0xE8\0xBF\0xB9 AI" },
+        #endif
     #endif
     Category { vendorName },
     Version { (latestActionsPlugInVersion << 16) | latestActionsPlugInSubVersion },

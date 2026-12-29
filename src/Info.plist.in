@@ -13,12 +13,20 @@
 	<key>CFBundleName</key>
 	<string>HenjiBridge</string>
 	<key>CFBundlePackageType</key>
-	<string>8LI </string>
+	<string>8LIZ</string>
 	<key>CFBundleShortVersionString</key>
 	<string>@PROJECT_VERSION@</string>
 	<key>CFBundleSignature</key>
 	<string>8BIM</string>
+	<key>CFBundleSupportedPlatforms</key>
+	<array>
+		<string>MacOSX</string>
+	</array>
 	<key>CFBundleVersion</key>
 	<string>@PROJECT_VERSION@</string>
+	<key>CSResourcesFileMapped</key>
+	<true/>
+	<key>LSRequiresCarbon</key>
+	<true/>
 </dict>
 </plist>

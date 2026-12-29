@@ -47,15 +47,15 @@ cmake -S . -B build-arm64 -G "Visual Studio 17 2022" -A ARM64
 cmake --build build-arm64 --config Release
 ```
 
-### macOS Universal (`arm64;x86_64`, Unverified — Requires macOS + Xcode + macOS Photoshop SDK)
+### macOS Universal (`arm64;x86_64`, Verified with `fake_host`)
 
-Uses POSIX Unix domain sockets, GCD `dispatch_async_f(dispatch_get_main_queue(), ...)`, and macOS `Rez` PiPL compilation (`CodeMacARM64` + `CodeMacIntel64`).
+Uses POSIX Unix domain sockets, GCD `dispatch_async_f(dispatch_get_main_queue(), ...)`, and macOS `Rez` PiPL compilation (`CodeMacARM64` + `CodeMacIntel64` + UTF-8 `ZStringName`).
 
 ```bash
 export PS_SDK_DIR="<path-to-photoshop-sdk>/pluginsdk"
 cmake -S . -B build-macos -DCMAKE_BUILD_TYPE=Release
 cmake --build build-macos
-# Output: build-macos/HenjiBridge.plugin (universal arm64 + x86_64 bundle)
+# Output: build-macos/HenjiBridge.plugin (universal arm64 + x86_64 bundle) + build-macos/fake_host
 ```
 
 ## Platform Verification Matrix
@@ -64,4 +64,4 @@ cmake --build build-macos
 | --- | --- | --- |
 | Windows x64 (`HenjiBridge.8li`) | Built & verified with `fake_host.exe` | Verified on PS 2021 / 2026 |
 | Windows ARM64 (`HenjiBridge.8li`) | PiPL macro verified; unbuilt (missing MSVC ARM64 component on dev host) | Unverified (no ARM64 device) |
-| macOS Universal (`HenjiBridge.plugin`) | Code & CMake complete; unbuilt (no macOS + Xcode + macOS SDK host) | Unverified (no macOS device) |
+| macOS Universal (`HenjiBridge.plugin`) | Built & verified with `fake_host` (`arm64` + `x86_64`) | Ready for Photoshop 2021+ on macOS |

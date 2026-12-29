@@ -8,6 +8,7 @@ using NativeSocket = SOCKET;
 constexpr NativeSocket kInvalidSocket = INVALID_SOCKET;
 #else
 #include <cerrno>
+#include <fcntl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -222,6 +223,10 @@ struct Server::Impl {
         std::this_thread::sleep_for(std::chrono::milliseconds(50));
         continue;
       }
+#ifndef _WIN32
+      int fdFlags = fcntl(s, F_GETFD);
+      if (fdFlags >= 0) fcntl(s, F_SETFD, fdFlags | FD_CLOEXEC);
+#endif
 #ifdef SO_NOSIGPIPE
       int one = 1;
       setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof(one));
@@ -281,6 +286,12 @@ bool Server::Start(const std::string& utf8Path, std::string hello, EvalHandler o
   impl_->onDisconnect = std::move(onDisconnect);
 
   impl_->listener = socket(AF_UNIX, SOCK_STREAM, 0);
+#ifndef _WIN32
+  if (impl_->listener != kInvalidSocket) {
+    int fdFlags = fcntl(impl_->listener, F_GETFD);
+    if (fdFlags >= 0) fcntl(impl_->listener, F_SETFD, fdFlags | FD_CLOEXEC);
+  }
+#endif
   if (impl_->listener == kInvalidSocket ||
       bind(impl_->listener, (sockaddr*)&addr, sizeof(addr)) != 0 ||
       listen(impl_->listener, 4) != 0) {

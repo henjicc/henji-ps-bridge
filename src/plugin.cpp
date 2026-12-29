@@ -738,13 +738,19 @@ void Open() {
   while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n')) raw.pop_back();
   if (raw.empty()) return;
   pid_t child = 0;
+  posix_spawnattr_t attr;
+  posix_spawnattr_init(&attr);
+#ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
+  posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
+#endif
   if (raw.size() > 4 && raw.compare(raw.size() - 4, 4, ".app") == 0) {
     char* argv[] = {(char*)"/usr/bin/open", (char*)raw.c_str(), nullptr};
-    posix_spawn(&child, "/usr/bin/open", nullptr, nullptr, argv, environ);
+    posix_spawn(&child, "/usr/bin/open", nullptr, &attr, argv, environ);
   } else {
     char* argv[] = {(char*)raw.c_str(), nullptr};
-    posix_spawn(&child, raw.c_str(), nullptr, nullptr, argv, environ);
+    posix_spawn(&child, raw.c_str(), nullptr, &attr, argv, environ);
   }
+  posix_spawnattr_destroy(&attr);
 #endif
 }
 
