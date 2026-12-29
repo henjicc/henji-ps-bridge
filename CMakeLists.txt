@@ -87,6 +87,7 @@ elseif(APPLE)
     @ONLY)
 
   set(PIPL_RSRC "${CMAKE_CURRENT_BINARY_DIR}/HenjiBridge.rsrc")
+  set(PIPL_EN_RSRC "${CMAKE_CURRENT_BINARY_DIR}/HenjiBridge.en-pipl")
   find_program(REZ_TOOL Rez HINTS /usr/bin /Library/Developer/CommandLineTools/usr/bin)
   if(NOT REZ_TOOL)
     set(REZ_TOOL xcrun Rez)
@@ -100,24 +101,35 @@ elseif(APPLE)
       OUTPUT_STRIP_TRAILING_WHITESPACE)
   endif()
 
+  set(COMMON_REZ_ARGS
+    -useDF -d Macintosh=1 -d MSWindows=0 -d __arm64__=1 -d __x86_64__=1
+    -isysroot "${MAC_SYSROOT}"
+    -F "${MAC_SYSROOT}/System/Library/Frameworks"
+    -F "${MAC_SYSROOT}/System/Library/Frameworks/Carbon.framework/Frameworks"
+    -F "${MAC_SYSROOT}/System/Library/Frameworks/CoreServices.framework/Frameworks"
+    -F "${MAC_SYSROOT}/System/Library/Frameworks/ApplicationServices.framework/Frameworks"
+    -i "${MAC_SYSROOT}/System/Library/Frameworks/Carbon.framework/Headers"
+    -i "${SDK_API}/pica_sp" -i "${SDK_API}/photoshop" -i "${SDK_API}/resources"
+    -i "${SDK_COMMON}/resources" -i "${SDK_COMMON}/includes")
+
   add_custom_command(
     OUTPUT "${PIPL_RSRC}"
-    COMMAND ${REZ_TOOL} -useDF -d Macintosh=1 -d MSWindows=0 -d __arm64__=1 -d __x86_64__=1
-      -isysroot "${MAC_SYSROOT}"
-      -F "${MAC_SYSROOT}/System/Library/Frameworks"
-      -F "${MAC_SYSROOT}/System/Library/Frameworks/Carbon.framework/Frameworks"
-      -F "${MAC_SYSROOT}/System/Library/Frameworks/CoreServices.framework/Frameworks"
-      -F "${MAC_SYSROOT}/System/Library/Frameworks/ApplicationServices.framework/Frameworks"
-      -i "${MAC_SYSROOT}/System/Library/Frameworks/Carbon.framework/Headers"
-      -i "${SDK_API}/pica_sp" -i "${SDK_API}/photoshop" -i "${SDK_API}/resources"
-      -i "${SDK_COMMON}/resources" -i "${SDK_COMMON}/includes"
+    COMMAND ${REZ_TOOL} ${COMMON_REZ_ARGS} -d HENJI_MAC_ZH_CN=1
       "${SDK_COMMON}/includes/MachOMacrezXcode.h"
       "${CMAKE_CURRENT_SOURCE_DIR}/src/bridge.r" -o "${PIPL_RSRC}"
     DEPENDS src/bridge.r
     VERBATIM)
 
+  add_custom_command(
+    OUTPUT "${PIPL_EN_RSRC}"
+    COMMAND ${REZ_TOOL} ${COMMON_REZ_ARGS}
+      "${SDK_COMMON}/includes/MachOMacrezXcode.h"
+      "${CMAKE_CURRENT_SOURCE_DIR}/src/bridge.r" -o "${PIPL_EN_RSRC}"
+    DEPENDS src/bridge.r
+    VERBATIM)
+
   add_library(HenjiBridge MODULE
-    src/plugin.cpp src/pixels.cpp src/pixels.h src/server.cpp src/server.h "${PIPL_RSRC}" "${BRIDGE_VERSION_H}")
+    src/plugin.cpp src/pixels.cpp src/pixels.h src/server.cpp src/server.h "${PIPL_RSRC}" "${PIPL_EN_RSRC}" "${BRIDGE_VERSION_H}")
   target_include_directories(HenjiBridge PRIVATE
     "${SDK_API}/photoshop" "${SDK_API}/pica_sp" "${CMAKE_CURRENT_BINARY_DIR}")
   target_compile_definitions(HenjiBridge PRIVATE Macintosh=1 __PIMac__=1)
@@ -132,6 +144,7 @@ elseif(APPLE)
   add_custom_command(TARGET HenjiBridge POST_BUILD
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_BUNDLE_DIR:HenjiBridge>/Contents/Resources"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PIPL_RSRC}" "$<TARGET_BUNDLE_DIR:HenjiBridge>/Contents/Resources/HenjiBridge.rsrc"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different "${PIPL_EN_RSRC}" "$<TARGET_BUNDLE_DIR:HenjiBridge>/Contents/Resources/HenjiBridge.en-pipl"
     COMMAND /bin/sh -c "printf '8LIZ8BIM' > \"$0/Contents/PkgInfo\"" "$<TARGET_BUNDLE_DIR:HenjiBridge>"
     COMMAND /usr/bin/codesign --force --sign - "$<TARGET_BUNDLE_DIR:HenjiBridge>"
     COMMAND /usr/bin/codesign --verify --deep --strict "$<TARGET_BUNDLE_DIR:HenjiBridge>"

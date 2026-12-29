@@ -31,11 +31,14 @@ resource 'PiPL' (BridgeResourceID, plugInName " PiPL", purgeable)
         // Exact 7-byte placeholder patched after Cnvtpipl into GBK (CP936) bytes
         // for Simplified Chinese menu display under LANG_CHINESE/SUBLANG_CHINESE_SIMPLIFIED.
         Name { "XXXX AI" },
+    #elif Macintosh && defined(HENJI_MAC_ZH_CN)
+        // macOS Carbon PiPL strings are decoded via CFStringGetSystemEncoding():
+        // under Simplified Chinese macOS (kCFStringEncodingMacChineseSimp = 0x19 / EUC-CN),
+        // "痕迹 AI" is 0xBA 0xDB 0xBC 0xA3 + " AI" (UTF-8 bytes would mojibake into "杩 AI").
+        Name { "\0xBA\0xDB\0xBC\0xA3 AI" },
+        ZStringName { "$$$/HenjiAI/Menu/Name=\0xBA\0xDB\0xBC\0xA3 AI" },
     #else
         Name { plugInName },
-        #if Macintosh
-            ZStringName { "$$$/HenjiAI/Menu/Name=\0xE7\0x97\0x95\0xE8\0xBF\0xB9 AI" },
-        #endif
     #endif
     Category { vendorName },
     Version { (latestActionsPlugInVersion << 16) | latestActionsPlugInSubVersion },
