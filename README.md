@@ -6,7 +6,7 @@ It exposes a local Unix domain socket that lets an external desktop companion ev
 
 > **License boundary**: This repository is standalone MPL-2.0 and contains zero GPL/LGPL code and zero Adobe Photoshop SDK files. Adobe Photoshop SDK headers and tools must be supplied locally via `PS_SDK_DIR`.
 
-## Protocol (v1, Bridge v0.5.0)
+## Protocol (v1, Bridge v0.5.1)
 
 - **Socket path**:
   - Windows: `%LOCALAPPDATA%\HenjiAI\ps-bridge\<pid>.sock`
@@ -25,6 +25,25 @@ It exposes a local Unix domain socket that lets an external desktop companion ev
   - `8` (`Control`, v0.5.0+, fire-and-forget): client -> bridge JSON commands (`registerCompanion`, `armShield`, `releaseShield`) driving the targeted Windows deactivation shield on Photoshop's main window so selection marching ants remain visible and animating while typing in the external companion window.
 
 ## Build Instructions
+
+### Why Adobe Photoshop SDK Is Not Included
+
+All source code written for `henji-ps-bridge` is open source under [MPL-2.0](./LICENSE), but the **Adobe Photoshop C++ SDK** is governed by Adobe's proprietary SDK license, which prohibits redistributing SDK headers or tools in public repositories.
+
+- **If you only develop or build [`henji-ai-ps`](https://github.com/henjicc/henji-ai-ps)**, you do **not** need the Adobe SDK — the main repository downloads the prebuilt, SHA-256-verified bridge artifacts from this repository's public Releases.
+- **If you want to compile `henji-ps-bridge` from source**, download the official Adobe Photoshop C++ SDK from Adobe's developer portal (free for developers), extract it locally, and point `PS_SDK_DIR` to its `pluginsdk` directory.
+
+### Automated CI Builds (For Maintainers & Forks)
+
+[`.github/workflows/release.yml`](./.github/workflows/release.yml) builds both Windows x64 (`HenjiBridge.8li`) and macOS Universal (`HenjiBridge.plugin.zip`) automatically on `windows-latest` and `macos-15`. Because SDK files cannot live in a public repository, CI pulls the minimal required `pluginsdk/` directories (`photoshopapi/`, `samplecode/common/includes/`, `samplecode/common/resources/`, and `samplecode/resources/`) from a **private repository** via a read-only SSH Deploy Key:
+
+1. Create a private GitHub repository containing `pluginsdk/` from your own copy of the Adobe Photoshop SDK.
+2. Add a read-only SSH Deploy Key to that private repository.
+3. In your fork of `henji-ps-bridge`, configure:
+   - Repository variable `PS_SDK_REPO` (e.g. `<owner>/<private-sdk-repo>`)
+   - Repository secret `PS_SDK_DEPLOY_KEY` (the matching SSH private key)
+
+### Local Build
 
 Set `PS_SDK_DIR` to your local Adobe Photoshop SDK `pluginsdk` directory.
 

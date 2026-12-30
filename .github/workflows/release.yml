@@ -1,0 +1,179 @@
+name: Build and Release Bridge
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: bridge-release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify-version:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Verify CMake project version matches tag
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          set -euo pipefail
+          tag_ver="${GITHUB_REF_NAME#v}"
+          cmake_ver="$(sed -nE 's/^project\(HenjiPsBridge VERSION ([0-9]+\.[0-9]+\.[0-9]+).*/\1/p' CMakeLists.txt)"
+          echo "Tag version:   ${tag_ver}"
+          echo "CMake version: ${cmake_ver}"
+          test -n "${cmake_ver}"
+          test "${tag_ver}" = "${cmake_ver}"
+
+  build-windows:
+    needs: [verify-version]
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Check private SDK configuration
+        env:
+          PS_SDK_REPO: ${{ vars.PS_SDK_REPO }}
+          HAS_KEY: ${{ secrets.PS_SDK_DEPLOY_KEY != '' }}
+        run: |
+          if [ -z "$PS_SDK_REPO" ] || [ "$HAS_KEY" != "true" ]; then
+            echo "::error::Missing PS_SDK_REPO variable or PS_SDK_DEPLOY_KEY secret. See README.md for Adobe Photoshop SDK setup."
+            exit 1
+          fi
+
+      - name: Checkout private Adobe Photoshop SDK
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ vars.PS_SDK_REPO }}
+          ssh-key: ${{ secrets.PS_SDK_DEPLOY_KEY }}
+          path: _ps_sdk
+          persist-credentials: false
+
+      - name: Configure, build, and smoke-test Windows x64 bridge
+        run: |
+          set -euo pipefail
+          export PS_SDK_DIR="$(pwd -W)/_ps_sdk/pluginsdk"
+          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake --build build --config Release
+          test -f build/Release/HenjiBridge.8li
+          ./build/Release/fake_host.exe ./build/Release/HenjiBridge.8li 600
+          mkdir -p dist-win
+          cp build/Release/HenjiBridge.8li dist-win/HenjiBridge.8li
+          ls -lh dist-win
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bridge-windows-amd64
+          path: dist-win/HenjiBridge.8li
+          if-no-files-found: error
+
+  build-macos:
+    needs: [verify-version]
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Check private SDK configuration
+        env:
+          PS_SDK_REPO: ${{ vars.PS_SDK_REPO }}
+          HAS_KEY: ${{ secrets.PS_SDK_DEPLOY_KEY != '' }}
+        run: |
+          if [ -z "$PS_SDK_REPO" ] || [ "$HAS_KEY" != "true" ]; then
+            echo "::error::Missing PS_SDK_REPO variable or PS_SDK_DEPLOY_KEY secret. See README.md for Adobe Photoshop SDK setup."
+            exit 1
+          fi
+
+      - name: Checkout private Adobe Photoshop SDK
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ vars.PS_SDK_REPO }}
+          ssh-key: ${{ secrets.PS_SDK_DEPLOY_KEY }}
+          path: _ps_sdk
+          persist-credentials: false
+
+      - name: Configure, build, verify, and package macOS Universal bridge
+        run: |
+          set -euo pipefail
+          export PS_SDK_DIR="$(pwd)/_ps_sdk/pluginsdk"
+          cmake -S . -B build-macos -DCMAKE_BUILD_TYPE=Release
+          cmake --build build-macos
+          test -f build-macos/HenjiBridge.plugin/Contents/MacOS/HenjiBridge
+          test -f build-macos/HenjiBridge.plugin/Contents/Resources/HenjiBridge.rsrc
+          test -f build-macos/HenjiBridge.plugin/Contents/Resources/HenjiBridge.en-pipl
+          lipo -info build-macos/HenjiBridge.plugin/Contents/MacOS/HenjiBridge
+          codesign --verify --deep --strict build-macos/HenjiBridge.plugin
+          ./build-macos/fake_host ./build-macos/HenjiBridge.plugin/Contents/MacOS/HenjiBridge 600
+          mkdir -p dist-mac
+          (cd build-macos && zip -r -y ../dist-mac/HenjiBridge.plugin.zip HenjiBridge.plugin)
+          unzip -l dist-mac/HenjiBridge.plugin.zip
+          ls -lh dist-mac
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: bridge-darwin-universal
+          path: dist-mac/HenjiBridge.plugin.zip
+          if-no-files-found: error
+
+  publish:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [build-windows, build-macos]
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bridge-windows-amd64
+          path: release-assets
+
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: bridge-darwin-universal
+          path: release-assets
+
+      - name: Generate SHA256SUMS and publish release atomically
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            sha256sum HenjiBridge.8li HenjiBridge.plugin.zip > SHA256SUMS.txt
+            cat SHA256SUMS.txt
+          )
+
+          NOTES="$(printf 'Standalone MPL-2.0 Photoshop native bridge plugin (%s).\n\n- Windows x64: `HenjiBridge.8li`\n- macOS Universal (arm64 + x86_64): `HenjiBridge.plugin.zip`\n- Checksums: `SHA256SUMS.txt`\n' "${RELEASE_TAG}")"
+
+          if ! gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
+            gh release create "${RELEASE_TAG}" \
+              --draft \
+              --title "henji-ps-bridge ${RELEASE_TAG}" \
+              --notes "${NOTES}"
+          fi
+
+          gh release upload "${RELEASE_TAG}" \
+            release-assets/HenjiBridge.8li \
+            release-assets/HenjiBridge.plugin.zip \
+            release-assets/SHA256SUMS.txt \
+            --clobber
+
+          gh release edit "${RELEASE_TAG}" \
+            --draft=false \
+            --latest \
+            --title "henji-ps-bridge ${RELEASE_TAG}" \
+            --notes "${NOTES}"
