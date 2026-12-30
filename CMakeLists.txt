@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(HenjiPsBridge VERSION 0.5.1 LANGUAGES CXX)
+project(HenjiPsBridge VERSION 0.5.2 LANGUAGES CXX)
 if(APPLE)
   enable_language(OBJCXX)
 endif()

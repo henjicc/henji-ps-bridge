@@ -63,7 +63,7 @@ jobs:
         run: |
           set -euo pipefail
           export PS_SDK_DIR="$(pwd -W)/_ps_sdk/pluginsdk"
-          cmake -S . -B build -G "Visual Studio 17 2022" -A x64
+          cmake -S . -B build -A x64
           cmake --build build --config Release
           test -f build/Release/HenjiBridge.8li
           ./build/Release/fake_host.exe ./build/Release/HenjiBridge.8li 600

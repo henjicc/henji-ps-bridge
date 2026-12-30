@@ -6,7 +6,7 @@ It exposes a local Unix domain socket that lets an external desktop companion ev
 
 > **License boundary**: This repository is standalone MPL-2.0 and contains zero GPL/LGPL code and zero Adobe Photoshop SDK files. Adobe Photoshop SDK headers and tools must be supplied locally via `PS_SDK_DIR`.
 
-## Protocol (v1, Bridge v0.5.1)
+## Protocol (v1, Bridge v0.5.2)
 
 - **Socket path**:
   - Windows: `%LOCALAPPDATA%\HenjiAI\ps-bridge\<pid>.sock`
