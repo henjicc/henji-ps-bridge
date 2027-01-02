@@ -9,4 +9,8 @@ namespace henji {
 // Returns a JSON event payload {"event":"henjiWorkspace","descriptor":{...}} or empty string.
 std::string QueryMacWorkspaceEventJson();
 
+// Schedules a one-at-a-time native macOS alert on the main queue when launching the
+// external companion fails. Never throws across the plugin boundary.
+void ShowMacLaunchFailedAlert();
+
 }  // namespace henji

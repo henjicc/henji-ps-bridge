@@ -67,9 +67,11 @@ bool gRunning = false;
 #ifdef _WIN32
 constexpr UINT kRunJobs = WM_APP + 1;
 constexpr UINT kRunControls = WM_APP + 2;
+constexpr UINT kShowLaunchAlert = WM_APP + 3;
 constexpr UINT_PTR kPsShieldSubclassId = 0x48454E4Au;
 const wchar_t kWindowClass[] = L"HenjiPsBridge";
 HWND gWindow = nullptr;
+std::atomic<bool> gLaunchAlertShowing{false};
 
 struct ControlMsg {
   uint64_t client = 0;
@@ -346,6 +348,35 @@ HMODULE SelfModule() {
                      (LPCWSTR)&SelfModule, &module);
   return module;
 }
+
+bool IsChineseUILangWin() {
+  return (GetUserDefaultUILanguage() & 0x3FF) == LANG_CHINESE;
+}
+
+void ShowLaunchFailedAlertWin() {
+  try {
+    const bool zh = IsChineseUILangWin();
+    const wchar_t* title = zh ? L"痕迹 AI" : L"Henji AI";
+    const wchar_t* msg = zh
+        ? L"痕迹 AI 启动失败，请重新安装或检查杀毒软件是否隔离了 henji-companion.exe。"
+        : L"Henji AI failed to start. Please reinstall or check whether your antivirus software quarantined henji-companion.exe.";
+    HWND owner = FindPhotoshopMainWindow();
+    MessageBoxW(owner, msg, title, MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+  } catch (...) {
+  }
+  gLaunchAlertShowing.store(false, std::memory_order_release);
+}
+
+void ScheduleLaunchFailedAlertWin() {
+  bool expected = false;
+  if (!gLaunchAlertShowing.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+    return;
+  }
+  if (gWindow && IsWindow(gWindow) && PostMessageW(gWindow, kShowLaunchAlert, 0, 0)) {
+    return;
+  }
+  ShowLaunchFailedAlertWin();
+}
 #else
 std::vector<ASUnicode> Utf8ToUtf16(const std::string& s) {
   std::vector<ASUnicode> out;
@@ -497,6 +528,10 @@ LRESULT CALLBACK WindowProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     RunControls();
     return 0;
   }
+  if (msg == kShowLaunchAlert) {
+    ShowLaunchFailedAlertWin();
+    return 0;
+  }
   return DefWindowProcW(hwnd, msg, wp, lp);
 }
 #endif
@@ -623,6 +658,7 @@ void Shutdown() {
     UnregisterClassW(kWindowClass, SelfModule());
     gWindow = nullptr;
   }
+  gLaunchAlertShowing.store(false, std::memory_order_release);
 #endif
   if (gScripting) {
     if (gEngine) gScripting->DeleteEngine(gEngine);
@@ -733,37 +769,87 @@ void Startup() {
 void Open() {
   if (gServer && gServer->HasClient()) return gServer->SendEvent("henjiOpen");
 #ifdef _WIN32
-  HANDLE f = CreateFileW((DataDirWin() + L"\\companion-path.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+  const std::wstring dir = DataDirWin();
+  if (dir.empty()) {
+    ScheduleLaunchFailedAlertWin();
+    return;
+  }
+  HANDLE f = CreateFileW((dir + L"\\companion-path.txt").c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                          OPEN_EXISTING, 0, nullptr);
-  if (f == INVALID_HANDLE_VALUE) return;
+  if (f == INVALID_HANDLE_VALUE) {
+    ScheduleLaunchFailedAlertWin();
+    return;
+  }
   char buf[4096];
   DWORD n = 0;
-  ReadFile(f, buf, sizeof(buf), &n, nullptr);
+  const BOOL readOk = ReadFile(f, buf, sizeof(buf), &n, nullptr);
   CloseHandle(f);
+  if (!readOk || n == 0) {
+    ScheduleLaunchFailedAlertWin();
+    return;
+  }
   std::string raw(buf, n);
-  while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n')) raw.pop_back();
+  while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' ' || raw.back() == '\t')) {
+    raw.pop_back();
+  }
   const std::wstring exe = ToWide(raw);
-  if (!exe.empty()) ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  if (exe.empty()) {
+    ScheduleLaunchFailedAlertWin();
+    return;
+  }
+  const DWORD attr = GetFileAttributesW(exe.c_str());
+  if (attr == INVALID_FILE_ATTRIBUTES || (attr & FILE_ATTRIBUTE_DIRECTORY) != 0) {
+    ScheduleLaunchFailedAlertWin();
+    return;
+  }
+  const HINSTANCE launched = ShellExecuteW(nullptr, L"open", exe.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+  if (reinterpret_cast<INT_PTR>(launched) <= 32) {
+    ScheduleLaunchFailedAlertWin();
+  }
 #else
-  std::ifstream in(DataDirMac() + "/companion-path.txt");
+  const std::string dir = DataDirMac();
+  if (dir.empty()) {
+    henji::ShowMacLaunchFailedAlert();
+    return;
+  }
+  std::ifstream in(dir + "/companion-path.txt");
   std::string raw;
-  if (!std::getline(in, raw)) return;
-  while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n')) raw.pop_back();
-  if (raw.empty()) return;
+  if (!std::getline(in, raw)) {
+    henji::ShowMacLaunchFailedAlert();
+    return;
+  }
+  while (!raw.empty() && (raw.back() == '\r' || raw.back() == '\n' || raw.back() == ' ' || raw.back() == '\t')) {
+    raw.pop_back();
+  }
+  if (raw.empty()) {
+    henji::ShowMacLaunchFailedAlert();
+    return;
+  }
+  struct stat st{};
+  const bool isAppBundle = raw.size() > 4 && raw.compare(raw.size() - 4, 4, ".app") == 0;
+  if (stat(raw.c_str(), &st) != 0 ||
+      (isAppBundle ? !S_ISDIR(st.st_mode) : (!S_ISREG(st.st_mode) || access(raw.c_str(), X_OK) != 0))) {
+    henji::ShowMacLaunchFailedAlert();
+    return;
+  }
   pid_t child = 0;
   posix_spawnattr_t attr;
   posix_spawnattr_init(&attr);
 #ifdef POSIX_SPAWN_CLOEXEC_DEFAULT
   posix_spawnattr_setflags(&attr, POSIX_SPAWN_CLOEXEC_DEFAULT);
 #endif
-  if (raw.size() > 4 && raw.compare(raw.size() - 4, 4, ".app") == 0) {
+  int spawnErr = 0;
+  if (isAppBundle) {
     char* argv[] = {(char*)"/usr/bin/open", (char*)raw.c_str(), nullptr};
-    posix_spawn(&child, "/usr/bin/open", nullptr, &attr, argv, environ);
+    spawnErr = posix_spawn(&child, "/usr/bin/open", nullptr, &attr, argv, environ);
   } else {
     char* argv[] = {(char*)raw.c_str(), nullptr};
-    posix_spawn(&child, raw.c_str(), nullptr, &attr, argv, environ);
+    spawnErr = posix_spawn(&child, raw.c_str(), nullptr, &attr, argv, environ);
   }
   posix_spawnattr_destroy(&attr);
+  if (spawnErr != 0) {
+    henji::ShowMacLaunchFailedAlert();
+  }
 #endif
 }
 

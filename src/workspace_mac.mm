@@ -4,6 +4,7 @@
 #include "workspace_mac.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <vector>
@@ -244,6 +245,32 @@ std::string QueryMacWorkspaceEventJson() {
       return {};
     }
   }
+}
+
+void ShowMacLaunchFailedAlert() {
+  static std::atomic<bool> showing{false};
+  bool expected = false;
+  if (!showing.compare_exchange_strong(expected, true, std::memory_order_acq_rel)) {
+    return;
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    @autoreleasepool {
+      @try {
+        NSString* firstLang = [NSLocale preferredLanguages].firstObject;
+        BOOL zh = firstLang && [[firstLang lowercaseString] hasPrefix:@"zh"];
+        NSAlert* alert = [[[NSAlert alloc] init] autorelease];
+        alert.alertStyle = NSAlertStyleWarning;
+        alert.messageText = zh ? @"痕迹 AI" : @"Henji AI";
+        alert.informativeText = zh
+            ? @"痕迹 AI 启动失败，请重新安装或检查安全软件是否拦截了 henji-companion。"
+            : @"Henji AI failed to start. Please reinstall or check whether security software blocked henji-companion.";
+        [alert addButtonWithTitle:zh ? @"好" : @"OK"];
+        [alert runModal];
+      } @catch (...) {
+      }
+      showing.store(false, std::memory_order_release);
+    }
+  });
 }
 
 }  // namespace henji
